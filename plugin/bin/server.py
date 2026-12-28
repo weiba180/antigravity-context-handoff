@@ -233,6 +233,55 @@ _EFFORT_LABELS: dict[str, str] = {
     "minimal": "Minimal",
 }
 
+_FALLBACK_CACHE_TTL_SEC: dict[str, int] = {
+    "claude": 300,
+    "gemini-neon": 1800,
+    "gemini-hydrogen": 1800,
+    "openai-gpt": 900,
+    "deepseek": 3600,
+    "default": 900,
+}
+
+
+def _classify_model_family(model_name: str) -> str:
+    ml = (model_name or "").strip().lower()
+    if not ml:
+        return "default"
+    if "claude" in ml or "sonnet" in ml or "opus" in ml or "haiku" in ml:
+        return "claude"
+    if any(k in ml for k in ("neon", "carbon", "orchestrator", "pro")) and "gpt" not in ml:
+        return "gemini-neon"
+    if any(k in ml for k in ("hydrogen", "helium", "flash", "gemini")):
+        return "gemini-hydrogen"
+    if any(k in ml for k in ("gpt", "codex", "o1", "o3", "o4")):
+        return "openai-gpt"
+    if any(k in ml for k in ("deepseek", "doubao", "glm", "kimi", "qwen")):
+        return "deepseek"
+    return "default"
+
+
+def _resolve_cache_ttl_sec(model_name: str) -> int:
+    fam = _classify_model_family(model_name)
+    ttl = _FALLBACK_CACHE_TTL_SEC.get(fam, 900)
+    policy = _load_json_safe(POLICY_PATH)
+    if isinstance(policy, dict):
+        families = policy.get("families")
+        if isinstance(families, dict):
+            fcfg = families.get(fam) or families.get("default")
+            if isinstance(fcfg, dict):
+                raw = fcfg.get("effective_block_idle_sec")
+                if isinstance(raw, (int, float)) and not isinstance(raw, bool) and 60 <= int(raw) <= 14400:
+                    ttl = int(raw)
+        overrides = policy.get("user_overrides")
+        if isinstance(overrides, dict):
+            for key in (fam, (model_name or "").strip()):
+                ov = overrides.get(key) if key else None
+                if isinstance(ov, dict):
+                    raw = ov.get("effective_block_idle_sec")
+                    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and 60 <= int(raw) <= 14400:
+                        ttl = int(raw)
+    return ttl
+
 
 def _extract_model_from_transcript(transcript_path: str) -> str:
     if not transcript_path:
@@ -482,6 +531,14 @@ def _handle_publish_handoff_card(args: dict[str, Any]) -> dict[str, Any]:
 
     resume_prompt = custom_resume if custom_resume else build_resume_prompt(str(out_path))
     model_display = _classify_model_display(model_raw)
+    cache_ttl_sec = _resolve_cache_ttl_sec(model_raw)
+    cache_expires_at = int(now + cache_ttl_sec)
+    exp_dt = datetime.fromtimestamp(cache_expires_at, TZ)
+    cache_expires_label = (
+        exp_dt.strftime("%H:%M")
+        if exp_dt.date() == now_dt.date()
+        else f"次日 {exp_dt.strftime('%H:%M')}"
+    )
 
     structured = {
         "title": title,
@@ -495,6 +552,9 @@ def _handle_publish_handoff_card(args: dict[str, Any]) -> dict[str, Any]:
         "tokens": tokens,
         "tokensLabel": _format_tokens_label(tokens),
         "idleSec": idle_sec,
+        "cacheTtlSec": cache_ttl_sec,
+        "cacheExpiresAt": cache_expires_at,
+        "cacheExpiresLabel": cache_expires_label,
         "conversationId": conv_id,
         "resumePrompt": resume_prompt,
     }

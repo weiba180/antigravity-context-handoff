@@ -17,6 +17,9 @@ interface HandoffCardData {
   tokens?: number;
   tokensLabel?: string;
   idleSec?: number;
+  cacheTtlSec?: number;
+  cacheExpiresAt?: number;
+  cacheExpiresLabel?: string;
   conversationId?: string;
   resumePrompt?: string;
 }
@@ -37,6 +40,7 @@ const statusBarEl = document.getElementById('status-bar') as HTMLElement;
 let currentData: HandoffCardData | null = null;
 let copyTimer: number | undefined;
 let compactTimer: number | undefined;
+let cacheStatusTimer: number | undefined;
 let newHandoffDone = false;
 
 const AnyResultSchema = z.object({ isError: z.boolean().optional() }).passthrough();
@@ -71,11 +75,64 @@ function fmtIdle(sec?: number): string {
   return s > 0 ? `空闲 ${m}m${s}s` : `空闲 ${m}m`;
 }
 
-function addMetaChip(text: string, mono = false) {
+function addMetaChip(text: string, mono = false, extraClass = '', tooltip = ''): HTMLSpanElement {
   const span = document.createElement('span');
-  span.className = mono ? 'meta-chip mono' : 'meta-chip';
+  const parts = ['meta-chip'];
+  if (mono) parts.push('mono');
+  if (extraClass) parts.push(extraClass);
+  span.className = parts.join(' ');
   span.textContent = text;
+  if (tooltip) span.title = tooltip;
   metaRowEl.appendChild(span);
+  return span;
+}
+
+function formatExpiryLabel(expiresAt: number, fallback?: string): string {
+  if (fallback) return fallback;
+  const d = new Date(expiresAt * 1000);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+function attachCacheExpiryChip(data: HandoffCardData) {
+  window.clearInterval(cacheStatusTimer);
+  cacheStatusTimer = undefined;
+
+  const expiresAt = typeof data.cacheExpiresAt === 'number' && data.cacheExpiresAt > 0
+    ? data.cacheExpiresAt
+    : 0;
+  if (!expiresAt) return;
+
+  const label = formatExpiryLabel(expiresAt, data.cacheExpiresLabel);
+  const ttlMin = typeof data.cacheTtlSec === 'number' && data.cacheTtlSec > 0
+    ? Math.max(1, Math.round(data.cacheTtlSec / 60))
+    : 0;
+  const chip = addMetaChip('', true);
+
+  const refresh = () => {
+    const expired = Date.now() / 1000 >= expiresAt;
+    if (expired) {
+      chip.className = 'meta-chip mono cache-cold';
+      chip.textContent = `缓存约于 ${label} 过期`;
+      chip.title = `已超过预计缓存窗口（${label}），继续在原窗口对话可能触发冷重算，建议点击「🚀 Handoff 新开」或压缩`;
+      if (cacheStatusTimer !== undefined) {
+        window.clearInterval(cacheStatusTimer);
+        cacheStatusTimer = undefined;
+      }
+    } else {
+      chip.className = 'meta-chip mono cache-warm';
+      chip.textContent = `缓存约至 ${label}`;
+      chip.title = ttlMin
+        ? `本次热缓存总结已刷新上下文活跃时间（参考缓存约 ${ttlMin} 分钟），预计 ${label} 前继续对话大概率仍可命中热缓存`
+        : `本次热缓存总结已刷新上下文活跃时间，预计 ${label} 前继续对话大概率仍可命中热缓存`;
+    }
+  };
+
+  refresh();
+  if (Date.now() / 1000 < expiresAt) {
+    cacheStatusTimer = window.setInterval(refresh, 30000);
+  }
 }
 
 function renderCard(data: HandoffCardData) {
@@ -89,6 +146,7 @@ function renderCard(data: HandoffCardData) {
   const idleText = fmtIdle(data.idleSec);
   if (idleText) addMetaChip(idleText);
   if (data.displayTime) addMetaChip(data.displayTime, true);
+  attachCacheExpiryChip(data);
 
   const hasPrompt = Boolean(data.resumePrompt);
   const hasPath = Boolean(data.path);

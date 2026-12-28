@@ -37,6 +37,8 @@ const html = `<!DOCTYPE html>
       --hh-accent: var(--color-text-info, #2563eb);
       --hh-ok-fg: var(--color-text-success, #15803d);
       --hh-ok-bg: var(--color-background-success, rgba(22, 163, 74, 0.13));
+      --hh-warn-fg: var(--color-text-warning, #b45309);
+      --hh-warn-bg: var(--color-background-warning, rgba(217, 119, 6, 0.13));
       --hh-err-fg: var(--color-text-danger, #b91c1c);
       --hh-err-bg: var(--color-background-danger, rgba(220, 38, 38, 0.12));
       --hh-font: var(--font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif);
@@ -55,6 +57,8 @@ const html = `<!DOCTYPE html>
       --hh-accent: var(--color-text-info, #60a5fa);
       --hh-ok-fg: var(--color-text-success, #4ade80);
       --hh-ok-bg: var(--color-background-success, rgba(34, 197, 94, 0.16));
+      --hh-warn-fg: var(--color-text-warning, #fbbf24);
+      --hh-warn-bg: var(--color-background-warning, rgba(245, 158, 11, 0.16));
       --hh-err-fg: var(--color-text-danger, #f87171);
       --hh-err-bg: var(--color-background-danger, rgba(239, 68, 68, 0.16));
     }
@@ -162,6 +166,18 @@ const html = `<!DOCTYPE html>
     .meta-chip.mono {
       font-family: var(--hh-mono);
       font-size: 10.5px;
+    }
+
+    .meta-chip.cache-warm {
+      color: var(--hh-ok-fg);
+      background: var(--hh-ok-bg);
+      border: 1px solid color-mix(in srgb, var(--hh-ok-fg) 22%, transparent);
+    }
+
+    .meta-chip.cache-cold {
+      color: var(--hh-warn-fg);
+      background: var(--hh-warn-bg);
+      border: 1px solid color-mix(in srgb, var(--hh-warn-fg) 26%, transparent);
     }
 
     .file-row {
