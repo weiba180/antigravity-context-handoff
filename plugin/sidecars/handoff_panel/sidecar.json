@@ -5,7 +5,7 @@
   ],
   "restart_policy": "always",
   "display_name": "Auto Handoff",
-  "description": "后台空闲 4 分 30 秒定时器与本地新建会话桥接：触发热缓存 Handoff 并渲染紧凑内联 MCP App 卡片。",
+  "description": "后台热缓存自适应空闲定时器与本地新建/重命名会话桥接：按模型家族或配置文件阈值触发热缓存 Handoff 并渲染紧凑内联 MCP App 卡片。",
   "agent_permissions": {
     "allows_user_interactions": true
   }

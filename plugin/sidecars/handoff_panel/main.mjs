@@ -19,6 +19,7 @@ import path from 'node:path'
 const HOME_DIR = os.homedir()
 const HOOKS_DIR = path.join(HOME_DIR, '.agents', 'hooks')
 const STATE_DIR = path.join(HOOKS_DIR, '.state')
+const POLICY_PATH = path.join(HOOKS_DIR, 'cache_ttl_policy.json')
 const AGY_BRAIN_ROOT = path.join(HOME_DIR, '.gemini', 'antigravity', 'brain')
 const SIDECAR_DATA_DIR = path.join(
   HOME_DIR,
@@ -31,22 +32,119 @@ const SIDECAR_DATA_DIR = path.join(
 const RELAY_SOCK_PATH = path.join(SIDECAR_DATA_DIR, 'relay.sock')
 const PYTHON_PATH = process.env.PYTHON_BIN || '/usr/bin/python3'
 
-const DEFAULT_IDLE_SEC = 270 // 4 min 30 sec (warm cache window)
+const DEFAULT_IDLE_SEC = 600 // fallback when neither policy nor model family matches
+const MIN_IDLE_SEC = 5
+const MAX_IDLE_SEC = 7200
 const COALESCE_MS = 80
 const SCHEDULE_CUSHION_MS = 250
-const MAX_SCHEDULE_DELAY_MS = 30 * 60 * 1000
+const MAX_SCHEDULE_DELAY_MS = 2 * 60 * 60 * 1000
 const MAX_SUSPEND_GRACE_MS = 6 * 60 * 60 * 1000
 const MAX_REARM_ATTEMPTS = 3
 const MAX_STATE_BYTES = 256 * 1024
 
+const FALLBACK_FAMILY_IDLE_SEC = {
+  claude: 270,
+  'gemini-neon': 900,
+  'gemini-hydrogen': 900,
+  'openai-gpt': 600,
+  deepseek: 2700,
+  default: DEFAULT_IDLE_SEC,
+}
+
 const AGY_STATE_FILE_RE = /^antigravity__([A-Za-z0-9][A-Za-z0-9._-]{0,127})\.json$/
 
-function resolveIdleSec() {
-  const raw = Number(process.env.AUTO_HANDOFF_IDLE_SEC)
-  if (Number.isFinite(raw) && raw >= 5 && raw <= 3600) {
-    return Math.floor(raw)
+function parseValidIdleSec(raw) {
+  if (raw === null || raw === undefined || raw === '' || typeof raw === 'boolean') return null
+  const num = Number(raw)
+  if (Number.isFinite(num) && num >= MIN_IDLE_SEC && num <= MAX_IDLE_SEC) {
+    return Math.floor(num)
   }
-  return DEFAULT_IDLE_SEC
+  return null
+}
+
+function classifyModel(modelName) {
+  const ml = String(modelName || '').trim().toLowerCase()
+  if (!ml) return 'default'
+  if (ml.includes('claude') || ml.includes('sonnet') || ml.includes('opus') || ml.includes('haiku')) {
+    return 'claude'
+  }
+  if ((ml.includes('neon') || ml.includes('carbon') || ml.includes('orchestrator') || ml.includes('pro')) && !ml.includes('gpt')) {
+    return 'gemini-neon'
+  }
+  if (ml.includes('hydrogen') || ml.includes('helium') || ml.includes('flash') || ml.includes('gemini')) {
+    return 'gemini-hydrogen'
+  }
+  if (ml.includes('gpt') || ml.includes('codex') || ml.includes('o1') || ml.includes('o3') || ml.includes('o4')) {
+    return 'openai-gpt'
+  }
+  if (ml.includes('deepseek') || ml.includes('doubao') || ml.includes('glm') || ml.includes('kimi') || ml.includes('qwen')) {
+    return 'deepseek'
+  }
+  return 'default'
+}
+
+async function readPolicyJson() {
+  try {
+    const st = await lstat(POLICY_PATH)
+    if (!st.isFile() || st.isSymbolicLink() || st.size <= 0 || st.size > MAX_STATE_BYTES) {
+      return null
+    }
+    const raw = await readFile(POLICY_PATH, 'utf8')
+    const parsed = JSON.parse(raw)
+    return isPlainObject(parsed) ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+async function resolveAutoHandoffConfig(state) {
+  if (process.env.AUTO_HANDOFF_DISABLED === '1') {
+    return { enabled: false, idleSec: DEFAULT_IDLE_SEC, source: 'env_disabled' }
+  }
+  const policy = await readPolicyJson()
+  const ah = isPlainObject(policy?.auto_handoff) ? policy.auto_handoff : null
+  if (ah && ah.enabled === false) {
+    return { enabled: false, idleSec: DEFAULT_IDLE_SEC, source: 'policy_disabled' }
+  }
+
+  // Priority: env override > policy.auto_handoff.idle_sec > user_overrides > family > state > fallback
+  const envVal = parseValidIdleSec(process.env.AUTO_HANDOFF_IDLE_SEC)
+  if (envVal !== null) {
+    return { enabled: true, idleSec: envVal, source: 'env' }
+  }
+  const globalVal = parseValidIdleSec(ah?.idle_sec)
+  if (globalVal !== null) {
+    return { enabled: true, idleSec: globalVal, source: 'policy_global' }
+  }
+
+  const rawModel = String(state?.last_model || '').trim()
+  const family = classifyModel(rawModel)
+  const overrides = isPlainObject(policy?.user_overrides) ? policy.user_overrides : null
+  const exactOv = rawModel && isPlainObject(overrides?.[rawModel])
+    ? parseValidIdleSec(overrides[rawModel].auto_handoff_idle_sec)
+    : null
+  if (exactOv !== null) {
+    return { enabled: true, idleSec: exactOv, source: `override:${rawModel}` }
+  }
+  const famOv = isPlainObject(overrides?.[family])
+    ? parseValidIdleSec(overrides[family].auto_handoff_idle_sec)
+    : null
+  if (famOv !== null) {
+    return { enabled: true, idleSec: famOv, source: `override:${family}` }
+  }
+  const families = isPlainObject(policy?.families) ? policy.families : null
+  const famPolicyVal = isPlainObject(families?.[family])
+    ? parseValidIdleSec(families[family].auto_handoff_idle_sec)
+    : null
+  if (famPolicyVal !== null) {
+    return { enabled: true, idleSec: famPolicyVal, source: `policy:${family}` }
+  }
+  const stateVal = parseValidIdleSec(state?.handoff_idle_sec)
+  if (stateVal !== null) {
+    return { enabled: true, idleSec: stateVal, source: 'state' }
+  }
+  const fallbackVal = FALLBACK_FAMILY_IDLE_SEC[family] ?? DEFAULT_IDLE_SEC
+  return { enabled: true, idleSec: fallbackVal, source: `fallback:${family}` }
 }
 
 function formatIdleLabel(sec) {
@@ -545,18 +643,19 @@ function isNewSinceStart(sessionKey, completedSeq, watermark, idleSinceTs) {
 }
 
 async function evaluateDesktopState(sessionKey, state) {
-  if (process.env.AUTO_HANDOFF_DISABLED === '1') return null
   if (!state || state.is_human_session !== true || state.agent !== 'antigravity') return null
   if (!isDesktopTranscript(state.transcript_path)) return null
   if (state.status !== 'idle' || state.fully_idle !== true) return null
   if (state.handoff_eligible !== true) return null
   if (isPlainObject(state.auto_handoff_in_flight)) return null
 
+  const cfg = await resolveAutoHandoffConfig(state)
+  if (!cfg.enabled) return null
+
   const turnSeq = Number(state.turn_seq)
   const completedSeq = Number(state.last_completed_turn_seq)
   const watermark = String(state.last_completed_watermark || '').trim()
   const idleSinceTs = Number(state.idle_since_ts)
-  const dueTs = Number(state.handoff_due_ts)
 
   if (!watermark || !Number.isInteger(completedSeq) || completedSeq <= 0 || turnSeq !== completedSeq) {
     return null
@@ -576,14 +675,14 @@ async function evaluateDesktopState(sessionKey, state) {
     txMtimeMs = txSt.mtimeMs
   } catch {}
 
-  const idleSec = resolveIdleSec()
+  const idleSec = cfg.idleSec
   return {
     sessionKey,
     turnSeq: completedSeq,
     watermark,
     versionId: vid,
     idleSinceTs,
-    dueTs: Number.isFinite(dueTs) && dueTs > 0 ? dueTs : idleSinceTs + idleSec,
+    dueTs: idleSinceTs + idleSec,
     txMtimeMs,
     idleSec,
   }
@@ -758,8 +857,17 @@ async function startWatcher() {
   baselineReady = true
   for (const name of startupBuffered) scheduleInspect(name)
   startupBuffered.clear()
+  const bootPolicy = await readPolicyJson()
+  const bootEnvIdle = parseValidIdleSec(process.env.AUTO_HANDOFF_IDLE_SEC)
+  const bootGlobalIdle = parseValidIdleSec(bootPolicy?.auto_handoff?.idle_sec)
+  const bootMode =
+    bootEnvIdle !== null
+      ? `env:${bootEnvIdle}s`
+      : bootGlobalIdle !== null
+        ? `fixed:${bootGlobalIdle}s`
+        : 'per-model-policy'
   console.log(
-    `[handoff-sidecar] LLM hot-cache timer ready (idle=${resolveIdleSec()}s, baseline=${baselineByKey.size})`
+    `[handoff-sidecar] LLM hot-cache timer ready (mode=${bootMode}, policy=${bootPolicy ? 'loaded' : 'default'}, baseline=${baselineByKey.size})`
   )
 }
 

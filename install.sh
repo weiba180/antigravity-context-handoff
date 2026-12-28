@@ -6,6 +6,7 @@ MODE="copy"
 ANTIGRAVITY_ONLY=0
 WITH_TTL_LAUNCHD=0
 NO_RELOAD=0
+IDLE_SEC_OVERRIDE=""
 
 usage() {
   cat <<'EOF'
@@ -13,6 +14,8 @@ Usage: ./install.sh [options]
 
 Options:
   --link              Symlink installed files to this git repo (dev/maintainer mode)
+  --idle-sec <sec>    Set a fixed global auto-handoff idle timeout in seconds (5-7200)
+                      (omit to use per-model-family defaults in cache_ttl_policy.json)
   --antigravity-only  Only register Antigravity hooks (skip Codex / Claude Code)
   --with-ttl-launchd  (macOS) Also install daily LaunchAgent for update-cache-ttl.py
   --no-reload         Skip reloading running sidecar / MCP server
@@ -25,6 +28,14 @@ while [[ $# -gt 0 ]]; do
     --link)
       MODE="link"
       shift
+      ;;
+    --idle-sec)
+      if [[ $# -lt 2 ]] || ! [[ "$2" =~ ^[0-9]+$ ]] || (( "$2" < 5 || "$2" > 7200 )); then
+        echo "[error] --idle-sec requires an integer between 5 and 7200" >&2
+        exit 1
+      fi
+      IDLE_SEC_OVERRIDE="$2"
+      shift 2
       ;;
     --antigravity-only)
       ANTIGRAVITY_ONLY=1
@@ -108,6 +119,34 @@ if [[ ! -f "$HOOKS_DST/cache_ttl_policy.json" ]]; then
 else
   echo "    Preserved existing $HOOKS_DST/cache_ttl_policy.json"
 fi
+
+# Ensure auto_handoff config block exists (and apply --idle-sec override if given)
+"$PYTHON_BIN" - "$HOOKS_DST/cache_ttl_policy.json" "$IDLE_SEC_OVERRIDE" <<'PY'
+import json, pathlib, sys
+
+policy_path = pathlib.Path(sys.argv[1])
+idle_override = sys.argv[2].strip()
+data = json.loads(policy_path.read_text(encoding="utf-8"))
+changed = False
+if not isinstance(data.get("auto_handoff"), dict):
+    data["auto_handoff"] = {"enabled": True, "idle_sec": None}
+    changed = True
+else:
+    if "enabled" not in data["auto_handoff"]:
+        data["auto_handoff"]["enabled"] = True
+        changed = True
+    if "idle_sec" not in data["auto_handoff"]:
+        data["auto_handoff"]["idle_sec"] = None
+        changed = True
+if idle_override:
+    data["auto_handoff"]["idle_sec"] = int(idle_override)
+    changed = True
+    print(f"    Configured global auto_handoff.idle_sec = {idle_override}s in {policy_path}")
+if changed:
+    tmp = policy_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(policy_path)
+PY
 
 # 3. Install cross-agent handoff skill
 install_file "$REPO_DIR/skills/handoff/SKILL.md" "$SKILL_DST/SKILL.md"

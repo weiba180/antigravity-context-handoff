@@ -14,6 +14,7 @@ Preserves any manual entries under `user_overrides` in the existing policy file.
 
 from __future__ import annotations
 
+import argparse
 import glob
 import json
 import os
@@ -46,67 +47,73 @@ OFFICIAL_BASELINES: dict[str, dict[str, Any]] = {
         "display_name": "Anthropic Claude",
         "official_ttl_sec": 300,
         "official_note": "Anthropic 默认 ephemeral cache TTL 为 5 分钟（显式 1h 需额外配置与 2x 写入费）",
+        "default_auto_handoff_idle_sec": 270,
         "default_block_idle_sec": 300,
         "min_tokens": 60000,
         "min_ttl_sec": 240,
         "max_ttl_sec": 900,
         "strategy": "strict",
-        "strategy_note": "短 TTL + 高冷重算成本，5 分钟以上即拦截",
+        "strategy_note": "短 TTL + 高冷重算成本，4.5m 自动生成交接卡、5m 失效",
     },
     "gemini-neon": {
         "display_name": "Gemini Neon / Carbon (高阶)",
         "official_ttl_sec": 300,
-        "official_note": "Google 隐式缓存动态管理，Gemini 4+ 基准最低 5 分钟；实测 10 分钟后命中率明显衰减",
-        "default_block_idle_sec": 600,
+        "official_note": "Google 隐式缓存动态管理，实测 15 分钟内高命中、30 分钟后明显衰减",
+        "default_auto_handoff_idle_sec": 900,
+        "default_block_idle_sec": 1800,
         "min_tokens": 80000,
-        "min_ttl_sec": 300,
-        "max_ttl_sec": 1800,
-        "strategy": "strict",
-        "strategy_note": "高单价 + 思考占比高，10 分钟以上即拦截",
+        "min_ttl_sec": 600,
+        "max_ttl_sec": 3600,
+        "strategy": "balanced",
+        "strategy_note": "15m 甜点触发热缓存交接卡，30m 为缓存衰减参考阈值",
     },
     "gemini-hydrogen": {
         "display_name": "Gemini Hydrogen / Helium (中轻阶)",
         "official_ttl_sec": 300,
-        "official_note": "Google 隐式缓存动态管理，Gemini 4+ 基准最低 5 分钟",
-        "default_block_idle_sec": 900,
+        "official_note": "Google 隐式缓存动态管理，与 Gemini 系列策略对齐",
+        "default_auto_handoff_idle_sec": 900,
+        "default_block_idle_sec": 1800,
         "min_tokens": 100000,
-        "min_ttl_sec": 300,
-        "max_ttl_sec": 1800,
+        "min_ttl_sec": 600,
+        "max_ttl_sec": 3600,
         "strategy": "balanced",
-        "strategy_note": "中等单价，15 分钟且大上下文时拦截",
+        "strategy_note": "15m 触发热缓存交接卡，30m 为缓存衰减参考阈值",
     },
     "openai-gpt": {
         "display_name": "OpenAI / GPT",
         "official_ttl_sec": 1800,
         "official_note": "OpenAI 标准 Prompt Cache 默认 30 分钟；代理或高负载下 10~15 分钟可能衰减",
+        "default_auto_handoff_idle_sec": 600,
         "default_block_idle_sec": 900,
         "min_tokens": 100000,
         "min_ttl_sec": 600,
         "max_ttl_sec": 1800,
         "strategy": "balanced",
-        "strategy_note": "结合官方 30m 与本地实测衰减点，默认 15 分钟拦截",
+        "strategy_note": "10m 触发热缓存交接卡，15m 为缓存衰减参考阈值",
     },
     "deepseek": {
         "display_name": "DeepSeek / Doubao / GLM",
         "official_ttl_sec": 3600,
-        "official_note": "本地实测 60 分钟内缓存命中率仍接近 100%，长周期才明显失效",
+        "official_note": "本地实测 60 分钟内缓存命中率仍较高，长周期才明显失效",
+        "default_auto_handoff_idle_sec": 2700,
         "default_block_idle_sec": 3600,
         "min_tokens": 120000,
         "min_ttl_sec": 1800,
         "max_ttl_sec": 7200,
         "strategy": "relaxed",
-        "strategy_note": "长缓存 + 低单价，60 分钟且超大上下文才拦截",
+        "strategy_note": "长缓存 + 低单价，45m 自动生成交接卡",
     },
     "default": {
         "display_name": "通用默认模型",
         "official_ttl_sec": 900,
         "official_note": "未匹配已知模型族时的保守默认值（15 分钟）",
+        "default_auto_handoff_idle_sec": 600,
         "default_block_idle_sec": 900,
         "min_tokens": 100000,
         "min_ttl_sec": 300,
         "max_ttl_sec": 1800,
         "strategy": "balanced",
-        "strategy_note": "15 分钟 + 100k tokens 保守拦截",
+        "strategy_note": "10m 触发交接卡，15m + 100k tokens 保守参考阈值",
     },
 }
 
@@ -138,7 +145,7 @@ def _add_sample(stats: dict, family: str, dt_min: float, is_hit: bool) -> None:
             return
 
 
-def scan_antigravity_ledger(stats: dict) -> int:
+def scan_antigravity_ledger(stats: dict, cutoff_ts: float = 0.0) -> int:
     base = Path.home() / ".gemini" / "antigravity"
     ledger_path = base / "pricing_ledger_v1.json"
     if not ledger_path.exists():
@@ -168,7 +175,7 @@ def scan_antigravity_ledger(stats: dict) -> int:
     for c in calls.values():
         ts = c.get("timestamp")
         cid = c.get("cascadeId")
-        if ts and cid:
+        if ts and cid and (cutoff_ts <= 0 or (ts / 1000.0) >= cutoff_ts):
             by_cid[cid].append(c)
 
     count = 0
@@ -352,7 +359,12 @@ def scan_codex_rollouts(stats: dict) -> int:
     return count
 
 
-def calibrate_family(family: str, base_cfg: dict[str, Any], bucket_counts: dict[tuple[int, int], list[int]]) -> dict[str, Any]:
+def calibrate_family(
+    family: str,
+    base_cfg: dict[str, Any],
+    bucket_counts: dict[tuple[int, int], list[int]],
+    existing_fam_cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     bucket_summary = {}
     empirical_drop_min = None
     total_samples = 0
@@ -365,8 +377,8 @@ def calibrate_family(family: str, base_cfg: dict[str, Any], bucket_counts: dict[
             rate = round(h / n, 3)
             label = f"{lo}m-{hi}m" if hi < 999999 else f"{lo}m+"
             bucket_summary[label] = {"hit": h, "miss": m, "hit_rate": rate}
-            # First idle bucket >= 3m with >= 5 samples where hit rate drops below 75%
-            if empirical_drop_min is None and lo >= 3 and n >= 5 and rate < 0.75:
+            # First idle bucket >= 3m with >= 5 samples where hit rate drops below 70%
+            if empirical_drop_min is None and lo >= 3 and n >= 5 and rate < 0.70:
                 empirical_drop_min = lo
 
     default_sec = int(base_cfg["default_block_idle_sec"])
@@ -379,10 +391,18 @@ def calibrate_family(family: str, base_cfg: dict[str, Any], bucket_counts: dict[
         effective_sec = default_sec
         source = "official_baseline"
 
+    existing_ah = (existing_fam_cfg or {}).get("auto_handoff_idle_sec")
+    auto_handoff_sec = (
+        int(existing_ah)
+        if isinstance(existing_ah, (int, float)) and not isinstance(existing_ah, bool) and 5 <= int(existing_ah) <= 7200
+        else int(base_cfg["default_auto_handoff_idle_sec"])
+    )
+
     return {
         "display_name": base_cfg["display_name"],
         "official_ttl_sec": base_cfg["official_ttl_sec"],
         "official_note": base_cfg["official_note"],
+        "auto_handoff_idle_sec": auto_handoff_sec,
         "effective_block_idle_sec": effective_sec,
         "min_tokens": base_cfg["min_tokens"],
         "strategy": base_cfg["strategy"],
@@ -395,32 +415,58 @@ def calibrate_family(family: str, base_cfg: dict[str, Any], bucket_counts: dict[
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Calibrate Prompt Cache TTLs from local history.")
+    parser.add_argument(
+        "--days",
+        type=int,
+        default=30,
+        help="Only include Antigravity ledger samples within the last N days (0 = all history; default: 30).",
+    )
+    args = parser.parse_args()
+    cutoff_ts = (time.time() - args.days * 86400) if args.days > 0 else 0.0
+
     stats: dict[str, dict[tuple[int, int], list[int]]] = defaultdict(lambda: defaultdict(lambda: [0, 0]))
-    n_agy = scan_antigravity_ledger(stats)
+    n_agy = scan_antigravity_ledger(stats, cutoff_ts=cutoff_ts)
     n_orca = scan_orca_agy_sessions(stats)
     n_codex = scan_codex_rollouts(stats)
 
     existing_overrides: dict[str, Any] = {}
+    existing_auto_handoff: dict[str, Any] = {"enabled": True, "idle_sec": None}
+    existing_families: dict[str, Any] = {}
     if POLICY_PATH.exists():
         try:
             old = json.loads(POLICY_PATH.read_text(encoding="utf-8"))
             if isinstance(old.get("user_overrides"), dict):
                 existing_overrides = old["user_overrides"]
+            if isinstance(old.get("auto_handoff"), dict):
+                existing_auto_handoff = {
+                    "enabled": old["auto_handoff"].get("enabled", True),
+                    "idle_sec": old["auto_handoff"].get("idle_sec", None),
+                }
+            if isinstance(old.get("families"), dict):
+                existing_families = old["families"]
         except Exception:
             pass
 
     families = {}
     for fam, bcfg in OFFICIAL_BASELINES.items():
-        families[fam] = calibrate_family(fam, bcfg, stats.get(fam, {}))
+        families[fam] = calibrate_family(
+            fam,
+            bcfg,
+            stats.get(fam, {}),
+            existing_fam_cfg=existing_families.get(fam) if isinstance(existing_families.get(fam), dict) else None,
+        )
 
     now_dt = datetime.now(TZ)
     policy = {
         "schema_version": 1,
         "updated_at": now_dt.isoformat(timespec="seconds"),
         "updated_ts": int(time.time()),
+        "auto_handoff": existing_auto_handoff,
         "confirm_window_sec": 600,
         "cooldown_sec": 600,
         "scan_summary": {
+            "window_days": args.days,
             "antigravity_ledger_pairs": n_agy,
             "orca_agy_pairs": n_orca,
             "codex_rollout_pairs": n_codex,
@@ -433,10 +479,11 @@ def main() -> int:
     tmp = POLICY_PATH.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(policy, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, POLICY_PATH)
-    print(f"Updated {POLICY_PATH} (agy={n_agy}, orca={n_orca}, codex={n_codex})")
+    print(f"Updated {POLICY_PATH} (days={args.days}, agy={n_agy}, orca={n_orca}, codex={n_codex})")
     for fam, info in families.items():
         print(
-            f"  {fam:16s}: block_idle={info['effective_block_idle_sec']//60:2d}m | "
+            f"  {fam:16s}: auto_handoff={info['auto_handoff_idle_sec']//60:2d}m | "
+            f"block_idle={info['effective_block_idle_sec']//60:2d}m | "
             f"min_tokens={info['min_tokens']//1000:3d}k | samples={info['empirical_samples']:4d} | "
             f"src={info['calibration_source']}"
         )

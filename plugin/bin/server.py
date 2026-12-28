@@ -403,7 +403,8 @@ def _handle_publish_handoff_card(args: dict[str, Any]) -> dict[str, Any]:
     idle_sec = int(
         (inflight.get("idle_sec") if isinstance(inflight, dict) and inflight.get("idle_sec") else 0)
         or (pending.get("idle_sec") if isinstance(pending, dict) and pending.get("idle_sec") else 0)
-        or 270
+        or ((state or {}).get("handoff_idle_sec") or 0)
+        or 600
     )
 
     short_id = _short8(conv_id, slug, now)

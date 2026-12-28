@@ -60,6 +60,7 @@ FALLBACK_FAMILIES: dict[str, dict[str, Any]] = {
     "claude": {
         "display_name": "Anthropic Claude",
         "official_ttl_sec": 300,
+        "auto_handoff_idle_sec": 270,
         "effective_block_idle_sec": 300,
         "min_tokens": 60000,
         "strategy": "strict",
@@ -67,20 +68,23 @@ FALLBACK_FAMILIES: dict[str, dict[str, Any]] = {
     "gemini-neon": {
         "display_name": "Gemini Neon / Carbon",
         "official_ttl_sec": 300,
-        "effective_block_idle_sec": 600,
+        "auto_handoff_idle_sec": 900,
+        "effective_block_idle_sec": 1800,
         "min_tokens": 80000,
-        "strategy": "strict",
+        "strategy": "balanced",
     },
     "gemini-hydrogen": {
         "display_name": "Gemini Hydrogen / Helium",
         "official_ttl_sec": 300,
-        "effective_block_idle_sec": 900,
+        "auto_handoff_idle_sec": 900,
+        "effective_block_idle_sec": 1800,
         "min_tokens": 100000,
         "strategy": "balanced",
     },
     "openai-gpt": {
         "display_name": "OpenAI / GPT",
         "official_ttl_sec": 1800,
+        "auto_handoff_idle_sec": 600,
         "effective_block_idle_sec": 900,
         "min_tokens": 100000,
         "strategy": "balanced",
@@ -88,6 +92,7 @@ FALLBACK_FAMILIES: dict[str, dict[str, Any]] = {
     "deepseek": {
         "display_name": "DeepSeek / Doubao / GLM",
         "official_ttl_sec": 3600,
+        "auto_handoff_idle_sec": 2700,
         "effective_block_idle_sec": 3600,
         "min_tokens": 120000,
         "strategy": "relaxed",
@@ -95,6 +100,7 @@ FALLBACK_FAMILIES: dict[str, dict[str, Any]] = {
     "default": {
         "display_name": "默认模型",
         "official_ttl_sec": 900,
+        "auto_handoff_idle_sec": 600,
         "effective_block_idle_sec": 900,
         "min_tokens": 100000,
         "strategy": "balanced",
@@ -131,8 +137,10 @@ NON_HUMAN_ENV_KEYS = (
     "ORCA_AUTOMATION_ID",
     "ORCA_AUTOMATION_RUN_ID",
 )
-AUTO_HANDOFF_IDLE_SEC = 300
-DESKTOP_AUTO_HANDOFF_IDLE_SEC = 270
+AUTO_HANDOFF_IDLE_SEC = 600
+DESKTOP_AUTO_HANDOFF_IDLE_SEC = 600
+MIN_AUTO_HANDOFF_IDLE_SEC = 5
+MAX_AUTO_HANDOFF_IDLE_SEC = 7200
 AUTO_HANDOFF_POST_TERMINATE = os.environ.get("AUTO_HANDOFF_POST_TERMINATE", "1").strip() != "0"
 # Default guard mode: "passive" disables pre-turn blocking/warnings across all agents
 # while keeping idle tracking, 4m30s Auto-Handoff card lifecycle, and post-compact recovery active.
@@ -732,18 +740,26 @@ def load_policy() -> dict[str, Any]:
     data = load_json_file(POLICY_PATH)
     if not data or not isinstance(data.get("families"), dict):
         return {
+            "auto_handoff": {"enabled": True, "idle_sec": None},
             "confirm_window_sec": DEFAULT_CONFIRM_WINDOW_SEC,
             "cooldown_sec": DEFAULT_COOLDOWN_SEC,
             "families": FALLBACK_FAMILIES,
             "user_overrides": {},
         }
+    if not isinstance(data.get("auto_handoff"), dict):
+        data["auto_handoff"] = {"enabled": True, "idle_sec": None}
     return data
 
 
 def resolve_model_policy(policy: dict[str, Any], model_name: str | None) -> tuple[str, dict[str, Any]]:
     fam = classify_model(model_name)
-    families = policy.get("families") or FALLBACK_FAMILIES
-    cfg = dict(families.get(fam) or families.get("default") or FALLBACK_FAMILIES["default"])
+    # Start from built-in defaults so missing fields in user policy cleanly inherit defaults
+    cfg = dict(FALLBACK_FAMILIES.get(fam) or FALLBACK_FAMILIES["default"])
+    families = policy.get("families")
+    if isinstance(families, dict):
+        fam_cfg = families.get(fam) or families.get("default")
+        if isinstance(fam_cfg, dict):
+            cfg.update(fam_cfg)
 
     overrides = policy.get("user_overrides") or {}
     for key in (fam, (model_name or "").strip()):
@@ -1307,15 +1323,45 @@ def compute_watermark(
     return f"{agent}:step={step_idx}:size={file_size}"
 
 
-def resolve_auto_handoff_idle_sec(agent: str, surface: str) -> int:
-    env_raw = os.environ.get("AUTO_HANDOFF_IDLE_SEC", "").strip()
-    if env_raw:
-        try:
-            val = int(env_raw)
-            if 5 <= val <= 3600:
-                return val
-        except Exception:
-            pass
+def _valid_idle_sec(raw: Any) -> int | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        val = int(raw)
+        if MIN_AUTO_HANDOFF_IDLE_SEC <= val <= MAX_AUTO_HANDOFF_IDLE_SEC:
+            return val
+    except Exception:
+        pass
+    return None
+
+
+def is_auto_handoff_disabled(policy: dict[str, Any] | None = None) -> bool:
+    if os.environ.get("AUTO_HANDOFF_DISABLED") == "1":
+        return True
+    ah = (policy or {}).get("auto_handoff")
+    if isinstance(ah, dict) and ah.get("enabled") is False:
+        return True
+    return False
+
+
+def resolve_auto_handoff_idle_sec(
+    agent: str,
+    surface: str,
+    policy: dict[str, Any] | None = None,
+    mcfg: dict[str, Any] | None = None,
+) -> int:
+    # Priority: env override > policy.auto_handoff.idle_sec > family/user_overrides > fallback
+    env_val = _valid_idle_sec(os.environ.get("AUTO_HANDOFF_IDLE_SEC", "").strip() or None)
+    if env_val is not None:
+        return env_val
+    ah = (policy or {}).get("auto_handoff")
+    if isinstance(ah, dict):
+        global_val = _valid_idle_sec(ah.get("idle_sec"))
+        if global_val is not None:
+            return global_val
+    fam_val = _valid_idle_sec((mcfg or {}).get("auto_handoff_idle_sec"))
+    if fam_val is not None:
+        return fam_val
     if agent == "antigravity" and surface == "desktop":
         return DESKTOP_AUTO_HANDOFF_IDLE_SEC
     return AUTO_HANDOFF_IDLE_SEC
@@ -1514,6 +1560,7 @@ def handle_turn_stop(
     policy = load_policy()
     _, mcfg = resolve_model_policy(policy, effective_model)
     min_tokens = int(mcfg.get("min_tokens", 100000))
+    auto_handoff_disabled = is_auto_handoff_disabled(policy)
 
     watermark = compute_watermark(agent, payload, tx)
 
@@ -1637,7 +1684,8 @@ def handle_turn_stop(
         if latest_u and not latest_u.startswith(PUSH_CARD_PROMPT_PREFIX):
             latest["last_user_prompt"] = latest_u
         latest.pop("recent_auto_handoff", None)
-        handoff_idle_sec = resolve_auto_handoff_idle_sec(agent, surface)
+        handoff_idle_sec = resolve_auto_handoff_idle_sec(agent, surface, policy, mcfg)
+        latest["handoff_idle_sec"] = handoff_idle_sec
         latest["handoff_eligible"] = handoff_eligible
         latest["handoff_due_ts"] = (now + handoff_idle_sec) if handoff_eligible else 0
         if is_control_prompt and user_prompt and re.search(r"(?:handoff|交接)", user_prompt, re.IGNORECASE):
@@ -1850,7 +1898,11 @@ def handle_turn_start(
         )
         if trigger_kind in ("system_wakeup", "legacy_as_user"):
             source_wm = str(pending_auto.get("watermark") or state.get("last_completed_watermark") or "")
-            auto_idle_sec = int(pending_auto.get("idle_sec") or DESKTOP_AUTO_HANDOFF_IDLE_SEC)
+            auto_idle_sec = int(
+                pending_auto.get("idle_sec")
+                or state.get("handoff_idle_sec")
+                or DESKTOP_AUTO_HANDOFF_IDLE_SEC
+            )
             with session_state_lock(session_key) as locked:
                 if locked:
                     latest, _ = load_state_with_status(state_path)

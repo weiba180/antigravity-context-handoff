@@ -2,5 +2,5 @@
   "name": "context-handoff",
   "displayName": "Auto Handoff",
   "version": "0.3.0",
-  "description": "空闲 4 分 30 秒自动利用热缓存窗口生成 5 段式交接单，隐藏提示词并以紧凑内联卡片提供文件超链接、一键 Handoff 新开、一键压缩、一键新建 (/new) 与复制提示词。"
+  "description": "空闲达到热缓存阈值时自动利用原会话缓存生成 5 段式交接单（按模型家族自适应，支持配置文件热修改），以紧凑内联卡片提供文件预览、一键 Handoff 新开、一键压缩、一键新建 (/new) 与复制提示词。"
 }
