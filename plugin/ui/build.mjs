@@ -131,7 +131,7 @@ const html = `<!DOCTYPE html>
       -webkit-box-orient: vertical;
     }
 
-    .safe-pill {
+    .cache-pill {
       flex-shrink: 0;
       display: inline-flex;
       align-items: center;
@@ -139,10 +139,20 @@ const html = `<!DOCTYPE html>
       border-radius: 999px;
       font-size: 11px;
       font-weight: 500;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .cache-pill.cache-warm {
       color: var(--hh-ok-fg);
       background: var(--hh-ok-bg);
       border: 1px solid color-mix(in srgb, var(--hh-ok-fg) 22%, transparent);
-      white-space: nowrap;
+    }
+
+    .cache-pill.cache-cold {
+      color: var(--hh-warn-fg);
+      background: var(--hh-warn-bg);
+      border: 1px solid color-mix(in srgb, var(--hh-warn-fg) 26%, transparent);
     }
 
     .meta-row {
@@ -166,18 +176,6 @@ const html = `<!DOCTYPE html>
     .meta-chip.mono {
       font-family: var(--hh-mono);
       font-size: 10.5px;
-    }
-
-    .meta-chip.cache-warm {
-      color: var(--hh-ok-fg);
-      background: var(--hh-ok-bg);
-      border: 1px solid color-mix(in srgb, var(--hh-ok-fg) 22%, transparent);
-    }
-
-    .meta-chip.cache-cold {
-      color: var(--hh-warn-fg);
-      background: var(--hh-warn-bg);
-      border: 1px solid color-mix(in srgb, var(--hh-warn-fg) 26%, transparent);
     }
 
     .file-row {
@@ -317,7 +315,7 @@ const html = `<!DOCTYPE html>
         </div>
         <div id="card-title" class="card-title">正在生成交接单…</div>
       </div>
-      <span class="safe-pill">继续对话将不再拦停</span>
+      <span id="cache-pill" class="cache-pill" hidden></span>
     </div>
 
     <div id="meta-row" class="meta-row"></div>

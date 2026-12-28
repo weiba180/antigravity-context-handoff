@@ -27,6 +27,7 @@ interface HandoffCardData {
 const app = new App({ name: 'context-handoff', version: '0.3.0' }, {});
 
 const cardTitleEl = document.getElementById('card-title') as HTMLElement;
+const cachePillEl = document.getElementById('cache-pill') as HTMLElement;
 const metaRowEl = document.getElementById('meta-row') as HTMLElement;
 const fileRowEl = document.getElementById('file-row') as HTMLElement;
 const fileLinkEl = document.getElementById('file-link') as HTMLAnchorElement;
@@ -75,14 +76,10 @@ function fmtIdle(sec?: number): string {
   return s > 0 ? `空闲 ${m}m${s}s` : `空闲 ${m}m`;
 }
 
-function addMetaChip(text: string, mono = false, extraClass = '', tooltip = ''): HTMLSpanElement {
+function addMetaChip(text: string, mono = false): HTMLSpanElement {
   const span = document.createElement('span');
-  const parts = ['meta-chip'];
-  if (mono) parts.push('mono');
-  if (extraClass) parts.push(extraClass);
-  span.className = parts.join(' ');
+  span.className = mono ? 'meta-chip mono' : 'meta-chip';
   span.textContent = text;
-  if (tooltip) span.title = tooltip;
   metaRowEl.appendChild(span);
   return span;
 }
@@ -95,35 +92,41 @@ function formatExpiryLabel(expiresAt: number, fallback?: string): string {
   return `${hh}:${mm}`;
 }
 
-function attachCacheExpiryChip(data: HandoffCardData) {
+function updateCacheExpiryPill(data: HandoffCardData) {
   window.clearInterval(cacheStatusTimer);
   cacheStatusTimer = undefined;
 
   const expiresAt = typeof data.cacheExpiresAt === 'number' && data.cacheExpiresAt > 0
     ? data.cacheExpiresAt
     : 0;
-  if (!expiresAt) return;
+  if (!expiresAt) {
+    cachePillEl.hidden = true;
+    cachePillEl.textContent = '';
+    cachePillEl.className = 'cache-pill';
+    cachePillEl.title = '';
+    return;
+  }
 
   const label = formatExpiryLabel(expiresAt, data.cacheExpiresLabel);
   const ttlMin = typeof data.cacheTtlSec === 'number' && data.cacheTtlSec > 0
     ? Math.max(1, Math.round(data.cacheTtlSec / 60))
     : 0;
-  const chip = addMetaChip('', true);
+  cachePillEl.hidden = false;
 
   const refresh = () => {
     const expired = Date.now() / 1000 >= expiresAt;
     if (expired) {
-      chip.className = 'meta-chip mono cache-cold';
-      chip.textContent = `缓存约于 ${label} 过期`;
-      chip.title = `已超过预计缓存窗口（${label}），继续在原窗口对话可能触发冷重算，建议点击「🚀 Handoff 新开」或压缩`;
+      cachePillEl.className = 'cache-pill cache-cold';
+      cachePillEl.textContent = `缓存约于 ${label} 过期`;
+      cachePillEl.title = `已超过预计缓存窗口（${label}），继续在原窗口对话可能触发冷重算，建议点击「🚀 Handoff 新开」或压缩`;
       if (cacheStatusTimer !== undefined) {
         window.clearInterval(cacheStatusTimer);
         cacheStatusTimer = undefined;
       }
     } else {
-      chip.className = 'meta-chip mono cache-warm';
-      chip.textContent = `缓存约至 ${label}`;
-      chip.title = ttlMin
+      cachePillEl.className = 'cache-pill cache-warm';
+      cachePillEl.textContent = `缓存约至 ${label}`;
+      cachePillEl.title = ttlMin
         ? `本次热缓存总结已刷新上下文活跃时间（参考缓存约 ${ttlMin} 分钟），预计 ${label} 前继续对话大概率仍可命中热缓存`
         : `本次热缓存总结已刷新上下文活跃时间，预计 ${label} 前继续对话大概率仍可命中热缓存`;
     }
@@ -138,6 +141,7 @@ function attachCacheExpiryChip(data: HandoffCardData) {
 function renderCard(data: HandoffCardData) {
   currentData = data;
   cardTitleEl.textContent = data.title || '会话交接单已生成';
+  updateCacheExpiryPill(data);
 
   metaRowEl.textContent = '';
   const modelText = data.modelDisplay || data.model;
@@ -146,7 +150,6 @@ function renderCard(data: HandoffCardData) {
   const idleText = fmtIdle(data.idleSec);
   if (idleText) addMetaChip(idleText);
   if (data.displayTime) addMetaChip(data.displayTime, true);
-  attachCacheExpiryChip(data);
 
   const hasPrompt = Boolean(data.resumePrompt);
   const hasPath = Boolean(data.path);

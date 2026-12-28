@@ -1181,14 +1181,14 @@ def build_auto_handoff_card(
     return (
         f"> [!TIP]\n"
         f"> **Auto Handoff 已自动落盘**（0 Token · 空闲 `{idle_min}m` · `~{tok_k}k tokens` · `{model_short}`{time_part}）  \n"
-        f"> 交接单：[{fname}](file://{handoff_path}) · **直接发消息继续将不再拦停**\n\n"
+        f"> 交接单：[{fname}](file://{handoff_path})\n\n"
         f"**新开会话接力（推荐 · 点右上角一键复制）：**\n"
         f"```text\n{short_cmd}\n```\n\n"
         f"| 其他操作 | 指令 / 方式 |\n"
         f"|---|---|\n"
         f"| **压缩当前上下文** | 输入 `/compact` |\n"
         f"| **清空直接新开** | 输入 `/new` |\n"
-        f"| **继续当前对话** | 直接发消息即可（不再拦停） |"
+        f"| **继续当前对话** | 直接发消息即可 |"
     )
 
 
