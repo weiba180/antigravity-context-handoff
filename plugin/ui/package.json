@@ -1,0 +1,17 @@
+{
+  "name": "context-handoff-ui",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "description": "Build toolchain for the inline MCP App card (card.html is prebuilt; install only when modifying ui/src/app.ts).",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

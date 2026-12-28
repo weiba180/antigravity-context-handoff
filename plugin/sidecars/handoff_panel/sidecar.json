@@ -1,0 +1,12 @@
+{
+  "command": "node",
+  "args": [
+    "main.mjs"
+  ],
+  "restart_policy": "always",
+  "display_name": "Auto Handoff",
+  "description": "后台空闲 4 分 30 秒定时器与本地新建会话桥接：触发热缓存 Handoff 并渲染紧凑内联 MCP App 卡片。",
+  "agent_permissions": {
+    "allows_user_interactions": true
+  }
+}

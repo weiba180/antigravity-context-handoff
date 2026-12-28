@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "confirm_window_sec": 600,
+  "cooldown_sec": 600,
+  "families": {
+    "claude": {
+      "display_name": "Anthropic Claude",
+      "official_ttl_sec": 300,
+      "official_note": "Anthropic 默认 ephemeral cache TTL 为 5 分钟（显式 1h 需额外配置）",
+      "effective_block_idle_sec": 300,
+      "min_tokens": 60000,
+      "strategy": "strict",
+      "strategy_note": "短 TTL + 高冷重算成本，5 分钟以上建议拦截或换窗",
+      "calibration_source": "official_baseline"
+    },
+    "gemini-neon": {
+      "display_name": "Gemini Pro / High-Tier",
+      "official_ttl_sec": 300,
+      "official_note": "Google 隐式缓存动态管理，基准 5 分钟；10 分钟后命中率通常开始衰减",
+      "effective_block_idle_sec": 600,
+      "min_tokens": 80000,
+      "strategy": "strict",
+      "strategy_note": "高单价 + 思考占比高，默认 10 分钟阈值",
+      "calibration_source": "official_baseline"
+    },
+    "gemini-hydrogen": {
+      "display_name": "Gemini Flash / Mid-Tier",
+      "official_ttl_sec": 300,
+      "official_note": "Google 隐式缓存动态管理，基准 5 分钟",
+      "effective_block_idle_sec": 900,
+      "min_tokens": 100000,
+      "strategy": "balanced",
+      "strategy_note": "中等单价，15 分钟且大上下文时触发",
+      "calibration_source": "official_baseline"
+    },
+    "openai-gpt": {
+      "display_name": "OpenAI / GPT",
+      "official_ttl_sec": 1800,
+      "official_note": "OpenAI 标准 Prompt Cache 默认 30 分钟；代理或高负载下 10~15 分钟可能衰减",
+      "effective_block_idle_sec": 900,
+      "min_tokens": 100000,
+      "strategy": "balanced",
+      "strategy_note": "默认 15 分钟阈值，可通过 update-cache-ttl.py 按本地历史自动校准",
+      "calibration_source": "official_baseline"
+    },
+    "deepseek": {
+      "display_name": "DeepSeek / Doubao / GLM / Qwen",
+      "official_ttl_sec": 3600,
+      "official_note": "较长缓存窗口，默认 60 分钟阈值",
+      "effective_block_idle_sec": 3600,
+      "min_tokens": 120000,
+      "strategy": "relaxed",
+      "strategy_note": "长缓存 + 低单价，60 分钟且超大上下文才触发",
+      "calibration_source": "official_baseline"
+    },
+    "default": {
+      "display_name": "通用默认模型",
+      "official_ttl_sec": 900,
+      "official_note": "未匹配已知模型族时的保守默认值（15 分钟）",
+      "effective_block_idle_sec": 900,
+      "min_tokens": 100000,
+      "strategy": "balanced",
+      "strategy_note": "15 分钟 + 100k tokens 保守阈值",
+      "calibration_source": "official_baseline"
+    }
+  },
+  "user_overrides": {}
+}

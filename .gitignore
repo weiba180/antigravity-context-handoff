@@ -1,0 +1,23 @@
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*.bak
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Node / UI build
+node_modules/
+plugin/ui/node_modules/
+npm-debug.log*
+
+# Runtime state & logs (never commit personal data)
+.state/
+*.log
+*.sock
+*.lock
+cache_ttl_policy.json
